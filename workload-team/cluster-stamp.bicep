@@ -551,8 +551,7 @@ resource kv 'Microsoft.KeyVault/vaults@2026-02-01' = {
     enabledForDeployment: false
     enabledForDiskEncryption: false
     enabledForTemplateDeployment: false
-    enableSoftDelete: true
-    softDeleteRetentionInDays: 7
+    enableSoftDelete: false
     createMode: 'default'
   }
   dependsOn: [
@@ -818,14 +817,14 @@ resource mc 'Microsoft.ContainerService/managedClusters@2026-06-01' = {
     agentPoolProfiles: [
       {
         name: 'npsystem'
-        count: 3
-        vmSize: 'Standard_D2d_v5'
+        count: 1
+        vmSize: 'Standard_D2ds_v6'
         osDiskSizeGB: 64
         osDiskType: 'Ephemeral'
         osType: 'Linux'
-        osSKU: 'AzureLinux' // Specify the `AzureLinux` OS SKU without a version suffix. AKS resolves an unsuffixed OS SKU to the most recent validated Azure Linux version for your cluster's Kubernetes version, so a major operating system upgrade arrives with your Kubernetes upgrade and requires no separate migration.
-        minCount: 3
-        maxCount: 4
+        osSKU: 'AzureLinux'
+        minCount: 1
+        maxCount: 2
         vnetSubnetID: targetVirtualNetwork::snetClusterNodes.id
         enableAutoScaling: true
         enableFIPS: false

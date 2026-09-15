@@ -203,13 +203,7 @@ resource acrAks 'Microsoft.ContainerRegistry/registries@2026-03-01-preview' = {
     }
     dataEndpointEnabled: true
     networkRuleBypassOptions: 'AzureServices'
-    zoneRedundancy: 'Enabled'
-  }
-
-  resource acrReplication 'replications@2021-09-01' = {
-    name: geoRedundancyLocation
-    location: geoRedundancyLocation
-    properties: {}
+    zoneRedundancy: 'Disabled'
   }
 }
 
@@ -250,9 +244,7 @@ resource acrAks_diagnosticsSettings 'Microsoft.Insights/diagnosticSettings@2021-
 resource privateEndpointAcrToVnet 'Microsoft.Network/privateEndpoints@2025-07-01' = {
   name: 'pe-${acrAks.name}'
   location: location
-  dependsOn: [
-    acrAks::acrReplication
-  ]
+  dependsOn: []
   properties: {
     subnet: {
       id: spokeVirtualNetwork::snetPrivateLinkEndpoints.id
