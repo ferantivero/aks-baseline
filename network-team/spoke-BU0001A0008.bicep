@@ -30,12 +30,6 @@ resource hubVirtualNetwork 'Microsoft.Network/virtualNetworks@2025-07-01' existi
   }
 }
 
-// This is the firewall that was deployed in 'hub-default.bicep'
-resource hubFirewall 'Microsoft.Network/azureFirewalls@2025-07-01' existing = {
-  scope: hubResourceGroup
-  name: 'fw-${location}'
-}
-
 // This is the networking log analytics workspace (in the hub)
 resource laHub 'Microsoft.OperationalInsights/workspaces@2025-07-01' existing = {
   scope: hubResourceGroup
@@ -45,25 +39,80 @@ resource laHub 'Microsoft.OperationalInsights/workspaces@2025-07-01' existing = 
 /*** RESOURCES ***/
 
 // Next hop to the regional hub's Azure Firewall
-resource routeNextHopToFirewall 'Microsoft.Network/routeTables@2025-07-01' = {
-  name: 'route-to-${location}-hub-fw'
+// NAT Gateway provides explicit outbound internet connectivity for private workload subnets. Replaces firewall-based UDR routing in minimal baseline.
+resource pipNatGateway 'Microsoft.Network/publicIPAddresses@2025-07-01' = {
+  name: 'pip-${orgAppId}-nat'
   location: location
+  sku: {
+    name: 'Standard'
+  }
   properties: {
-    disablePeeringRoute: 'All'
-    routes: [
+    publicIPAllocationMethod: 'Static'
+    idleTimeoutInMinutes: 4
+    publicIPAddressVersion: 'IPv4'
+  }
+}
+
+resource pipNatGateway_diagnosticSetting 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  name: 'default'
+  scope: pipNatGateway
+  properties: {
+    workspaceId: laHub.id
+    logs: [
       {
-        name: 'r-nexthop-to-fw'
-        properties: {
-          nextHopType: 'VirtualAppliance'
-          addressPrefix: '0.0.0.0/0'
-          nextHopIpAddress: hubFirewall.properties.ipConfigurations[0].properties.privateIPAddress
+        category: 'DDoSProtectionNotifications'
+        enabled: true
+        retentionPolicy: {
+          days: 0
+          enabled: false
         }
+      }
+      {
+        category: 'DDoSMitigationFlowLogs'
+        enabled: true
+        retentionPolicy: {
+          days: 0
+          enabled: false
+        }
+      }
+      {
+        category: 'DDoSMitigationReports'
+        enabled: true
+        retentionPolicy: {
+          days: 0
+          enabled: false
+        }
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
       }
     ]
   }
 }
 
+resource natGateway 'Microsoft.Network/natGateways@2025-07-01' = {
+  name: 'nat-${orgAppId}'
+  location: location
+  sku: {
+    name: 'Standard'
+  }
+  properties: {
+    publicIpAddresses: [
+      { id: pipNatGateway.id }
+    ]
+  }
+}
+
 // Default NSG on the AKS nodepools. Feel free to constrict further.
+// NSG on AKS nodepools. No custom allow rules — NAT Gateway provides outbound internet connectivity
+// via SNAT. Custom NSG rules are omitted because they may block legitimate traffic (CSI driver IMDS access,
+// Flux bootstrap DNS resolution, etc.). DenyAllOutbound at priority 1000 serves as safety net for misconfigurations.
+// If explicit allow-listing is needed in the future, replicate from hub-regionA.bicep firewall rules:
+// NetworkRuleCollectionGroup org-wide-allowed (DNS), AKS-Global (API server, monitor, policy, service-requirements),
+// and GitOps-Traffic (github, flux-runtime).
 resource nsgNodepoolSubnet 'Microsoft.Network/networkSecurityGroups@2025-07-01' = {
   name: 'nsg-${clusterVNetName}-nodepools'
   location: location
@@ -72,7 +121,9 @@ resource nsgNodepoolSubnet 'Microsoft.Network/networkSecurityGroups@2025-07-01' 
   }
 }
 
-// Default NSG on the AKS private cluster subnet. Feel free to constrict further.
+// NSG on the AKS private cluster subnet. No custom allow rules — NAT Gateway provides outbound internet connectivity
+// via SNAT. Custom NSG rules are omitted because they may block API server backplane communication,
+// Azure DNS resolution, and private endpoint lookups for the control plane.
 resource nsgPrivateClusterSubnet 'Microsoft.Network/networkSecurityGroups@2025-07-01' = {
   name: 'nsg-${clusterVNetName}-privatecluster'
   location: location
@@ -80,6 +131,7 @@ resource nsgPrivateClusterSubnet 'Microsoft.Network/networkSecurityGroups@2025-0
     securityRules: []
   }
 }
+
 
 resource nsgNodepoolSubnet_diagnosticsSettings 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   scope: nsgNodepoolSubnet
@@ -341,11 +393,11 @@ resource vnetSpoke 'Microsoft.Network/virtualNetworks@2025-07-01' = {
         properties: {
           defaultOutboundAccess: false
           addressPrefix: '10.240.0.0/22'
-          routeTable: {
-            id: routeNextHopToFirewall.id
-          }
           networkSecurityGroup: {
             id: nsgNodepoolSubnet.id
+          }
+          natGateway: {
+            id: natGateway.id
           }
           privateEndpointNetworkPolicies: 'Disabled'
           privateLinkServiceNetworkPolicies: 'Disabled'
@@ -356,11 +408,11 @@ resource vnetSpoke 'Microsoft.Network/virtualNetworks@2025-07-01' = {
         properties: {
           defaultOutboundAccess: false
           addressPrefix: '10.240.4.0/28'
-          routeTable: {
-            id: routeNextHopToFirewall.id
-          }
           networkSecurityGroup: {
             id: nsgInternalLoadBalancerSubnet.id
+          }
+          natGateway: {
+            id: natGateway.id
           }
           privateEndpointNetworkPolicies: 'Disabled'
           privateLinkServiceNetworkPolicies: 'Disabled'
@@ -395,11 +447,11 @@ resource vnetSpoke 'Microsoft.Network/virtualNetworks@2025-07-01' = {
         properties: {
           defaultOutboundAccess: false
           addressPrefix: '10.240.7.0/28'
-          routeTable: {
-            id: routeNextHopToFirewall.id
-          }
           networkSecurityGroup: {
             id: nsgPrivateClusterSubnet.id
+          }
+          natGateway: {
+            id: natGateway.id
           }
           privateEndpointNetworkPolicies: 'Disabled'
           privateLinkServiceNetworkPolicies: 'Disabled'

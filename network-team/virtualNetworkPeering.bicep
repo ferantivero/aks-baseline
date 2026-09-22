@@ -17,6 +17,8 @@ resource peering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-
     remoteVirtualNetwork: {
       id: remoteVirtualNetworkId
     }
+    // TODO: Set to true when Azure Firewall or NVA is deployed in the hub for traffic inspection.
+    // Currently minimal baseline has no firewall — spoke egress uses NAT Gateway.
     allowForwardedTraffic: false
     allowGatewayTransit: false
     allowVirtualNetworkAccess: true

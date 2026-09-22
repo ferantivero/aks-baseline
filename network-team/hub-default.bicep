@@ -5,17 +5,12 @@ targetScope = 'resourceGroup'
 @description('The hub\'s regional affinity. All resources tied to this hub will also be homed in this region. The network team maintains an approved regional list which is a subset of zones with Availability Zone support. Defaults to the resource group\'s location for higher availability.')
 param location string = resourceGroup().location
 
-@description('Optional. A /24 to contain the regional firewall, management, and gateway subnet. Defaults to 10.200.0.0/24')
+@description('Optional. A /24 to contain the regional management and gateway subnet. Defaults to 10.200.0.0/24')
 @maxLength(18)
 @minLength(10)
 param hubVirtualNetworkAddressSpace string = '10.200.0.0/24'
 
-@description('Optional. A /26 under the virtual network address space for the regional Azure Firewall. Defaults to 10.200.0.0/26')
-@maxLength(18)
-@minLength(10)
-param hubVirtualNetworkAzureFirewallSubnetAddressSpace string = '10.200.0.0/26'
-
-@description('Optional. A /27 under the virtual network address space for our regional On-Prem Gateway. Defaults to 10.200.0.64/27')
+@description('Optional. A /27 under the virtual network address space for our regional On-Prem Gateway.')
 @maxLength(18)
 @minLength(10)
 param hubVirtualNetworkGatewaySubnetAddressSpace string = '10.200.0.64/27'
@@ -28,7 +23,6 @@ param hubVirtualNetworkBastionSubnetAddressSpace string = '10.200.0.96/27'
 /*** RESOURCES ***/
 
 // This Log Analytics workspace stores logs from the regional hub network, its spokes, and bastion.
-// Log analytics is a regional resource, as such there will be one workspace per hub (region)
 resource laHub 'Microsoft.OperationalInsights/workspaces@2025-07-01' = {
   name: 'la-hub-${location}'
   location: location
@@ -278,7 +272,7 @@ resource nsgBastionSubnet_diagnosticSettings 'Microsoft.Insights/diagnosticSetti
   }
 }
 
-// The regional hub network
+// The regional hub network. Azure Firewall is optional — deploy it when centralized egress control and FQDN-based filtering are needed.
 resource vnetHub 'Microsoft.Network/virtualNetworks@2025-07-01' = {
   name: 'vnet-${location}-hub'
   location: location
@@ -289,13 +283,6 @@ resource vnetHub 'Microsoft.Network/virtualNetworks@2025-07-01' = {
       ]
     }
     subnets: [
-      {
-        name: 'AzureFirewallSubnet'
-        properties: {
-          defaultOutboundAccess: false
-          addressPrefix: hubVirtualNetworkAzureFirewallSubnetAddressSpace
-        }
-      }
       {
         name: 'GatewaySubnet'
         properties: {
@@ -315,10 +302,6 @@ resource vnetHub 'Microsoft.Network/virtualNetworks@2025-07-01' = {
       }
     ]
   }
-
-  resource azureFirewallSubnet 'subnets' existing = {
-    name: 'AzureFirewallSubnet'
-  }
 }
 
 resource vnetHub_diagnosticSettings 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
@@ -326,329 +309,6 @@ resource vnetHub_diagnosticSettings 'Microsoft.Insights/diagnosticSettings@2021-
   name: 'default'
   properties: {
     workspaceId: laHub.id
-    metrics: [
-      {
-        category: 'AllMetrics'
-        enabled: true
-      }
-    ]
-  }
-}
-
-// Allocate three IP addresses to the firewall
-var numFirewallIpAddressesToAssign = 3
-resource pipsAzureFirewall 'Microsoft.Network/publicIPAddresses@2025-07-01' = [for i in range(0, numFirewallIpAddressesToAssign): {
-  name: 'pip-fw-${location}-${padLeft(i, 2, '0')}'
-  location: location
-  sku: {
-    name: 'Standard'
-  }
-  zones: [
-    '1'
-    '2'
-    '3'
-  ]
-  properties: {
-    publicIPAllocationMethod: 'Static'
-    idleTimeoutInMinutes: 4
-    publicIPAddressVersion: 'IPv4'
-  }
-}]
-
-resource pipAzureFirewall_diagnosticSetting 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = [for i in range(0, numFirewallIpAddressesToAssign): {
-  name: 'default'
-  scope: pipsAzureFirewall[i]
-  properties: {
-    workspaceId: laHub.id
-    logs: [
-      {
-        category: 'DDoSProtectionNotifications'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'DDoSMitigationFlowLogs'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'DDoSMitigationReports'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-    ]
-    metrics: [
-      {
-        category: 'AllMetrics'
-        enabled: true
-      }
-    ]
-  }
-}]
-
-// Azure Firewall starter policy
-resource fwPolicy 'Microsoft.Network/firewallPolicies@2025-07-01' = {
-  name: 'fw-policies-${location}'
-  location: location
-  properties: {
-    sku: {
-      tier: 'Premium'
-    }
-    threatIntelMode: 'Deny'
-    insights: {
-      isEnabled: true
-      retentionDays: 30
-      logAnalyticsResources: {
-        defaultWorkspaceId: {
-          id: laHub.id
-        }
-      }
-    }
-    threatIntelWhitelist: {
-      fqdns: []
-      ipAddresses: []
-    }
-    intrusionDetection: {
-      mode: 'Deny'
-      configuration: {
-        bypassTrafficSettings: []
-        signatureOverrides: []
-      }
-    }
-    dnsSettings: {
-      servers: []
-      enableProxy: true
-    }
-  }
-
-  // Network hub starts out with only supporting DNS. This is only being done for
-  // simplicity in this deployment and is not guidance, please ensure all firewall
-  // rules are aligned with your security standards.
-  resource defaultNetworkRuleCollectionGroup 'ruleCollectionGroups' = {
-    name: 'DefaultNetworkRuleCollectionGroup'
-    properties: {
-      priority: 200
-      ruleCollections: [
-        {
-          ruleCollectionType: 'FirewallPolicyFilterRuleCollection'
-          name: 'org-wide-allowed'
-          priority: 100
-          action: {
-            type: 'Allow'
-          }
-          rules: [
-            {
-              ruleType: 'NetworkRule'
-              name: 'DNS'
-              description: 'Allow DNS outbound (for simplicity, adjust as needed)'
-              ipProtocols: [
-                'UDP'
-              ]
-              sourceAddresses: [
-                '*'
-              ]
-              sourceIpGroups: []
-              destinationAddresses: [
-                '*'
-              ]
-              destinationIpGroups: []
-              destinationFqdns: []
-              destinationPorts: [
-                '53'
-              ]
-            }
-          ]
-        }
-      ]
-    }
-  }
-
-  // Network hub starts out with no allowances for appliction rules
-  resource defaultApplicationRuleCollectionGroup 'ruleCollectionGroups' = {
-    name: 'DefaultApplicationRuleCollectionGroup'
-    dependsOn: [
-      defaultNetworkRuleCollectionGroup
-    ]
-    properties: {
-      priority: 300
-      ruleCollections: []
-    }
-  }
-}
-
-// This is the regional Azure Firewall that all regional spoke networks can egress through.
-resource hubFirewall 'Microsoft.Network/azureFirewalls@2025-07-01' = {
-  name: 'fw-${location}'
-  location: location
-  zones: [
-    '1'
-    '2'
-    '3'
-  ]
-  dependsOn: [
-    // This helps prevent multiple PUT updates happening to the firewall causing a CONFLICT race condition
-    // Ref: https://learn.microsoft.com/azure/firewall-manager/quick-firewall-policy
-    fwPolicy::defaultApplicationRuleCollectionGroup
-    fwPolicy::defaultNetworkRuleCollectionGroup
-  ]
-  properties: {
-    sku: {
-      tier: 'Premium'
-      name: 'AZFW_VNet'
-    }
-    firewallPolicy: {
-      id: fwPolicy.id
-    }
-    ipConfigurations: [for i in range(0, numFirewallIpAddressesToAssign): {
-      name: pipsAzureFirewall[i].name
-      properties: {
-        subnet: (0 == i) ? {
-          id: vnetHub::azureFirewallSubnet.id
-        } : null
-        publicIPAddress: {
-          id: pipsAzureFirewall[i].id
-        }
-      }
-    }]
-  }
-}
-
-resource hubFirewall_diagnosticSettings 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
-  name: 'default'
-  scope: hubFirewall
-  properties: {
-    workspaceId: laHub.id
-    logs: [
-      {
-        category: 'AzureFirewallApplicationRule'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AzureFirewallNetworkRule'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AzureFirewallDnsProxy'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWNetworkRule'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWApplicationRule'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWNatRule'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWThreatIntel'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWIdpsSignature'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWDnsQuery'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWFqdnResolveFailure'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWFatFlow'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWFlowTrace'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWApplicationRuleAggregation'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWNetworkRuleAggregation'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-      {
-        category: 'AZFWNatRuleAggregation'
-        enabled: true
-        retentionPolicy: {
-          days: 0
-          enabled: false
-        }
-      }
-    ]
     metrics: [
       {
         category: 'AllMetrics'
