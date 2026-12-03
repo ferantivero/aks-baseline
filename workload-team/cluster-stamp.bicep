@@ -817,14 +817,12 @@ resource mc 'Microsoft.ContainerService/managedClusters@2026-06-01' = {
     agentPoolProfiles: [
       {
         name: 'npsystem'
-        count: 1
+        count: 3
         vmSize: 'Standard_D2ds_v6'
         osDiskSizeGB: 64
         osDiskType: 'Ephemeral'
         osType: 'Linux'
         osSKU: 'AzureLinux'
-        minCount: 1
-        maxCount: 2
         vnetSubnetID: targetVirtualNetwork::snetClusterNodes.id
         enableAutoScaling: true
         enableFIPS: false
